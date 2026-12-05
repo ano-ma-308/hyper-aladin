@@ -366,6 +366,19 @@ Library.
 
   #blklbl { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 6; display: none; padding: 5px 12px; border-radius: 14px; background: rgba(10,12,20,.82); color: #ffd166; font: 600 12px ui-monospace, Consolas, monospace; pointer-events: none; border: 1px solid rgba(255,209,102,.4); }
 
+  #xqs { position: absolute; z-index: 31; left: 10px; top: 62px; width: 250px; max-width: calc(100% - 20px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px var(--shadow); padding: 10px; display: flex; flex-direction: column; gap: 7px; }
+  #xqs[hidden] { display: none; }
+  #xqs .qsh { display: flex; justify-content: space-between; align-items: center; }
+  #xqs .qsx { padding: 2px 8px; }
+  #xqs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dim); }
+  #xqs label.inl { flex-direction: row; align-items: center; gap: 6px; }
+  #xqs select, #xqs input[type=number] { min-width: 0; width: 100%; }
+  #xqs .qsrow { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--dim); }
+  #xqs .qsrow span { flex: 0 0 56px; }
+  #xqs .qsrow button { flex: 1; }
+  #xqs input[type=range] { width: 100%; }
+  #xqs .qsnote { font-size: 11px; }
+
 </style>
 </head>
 <body>
@@ -5612,10 +5625,72 @@ let lastSearchName = '';
   try { new ResizeObserver(place).observe(adiv); } catch (e) { /* older browsers */ }
   window.addEventListener('resize', place);
   // layers button opens the panel on the Layers tab
-  $('xlayers').onclick = () => {
-    try { const nb = document.querySelector('.aladin-stack-control button'); if (nb) nb.click(); else aladin.showLayerBox(); }
-    catch (e) { msg('Aladin\'s stretch tool would not open (' + (e && e.message || e) + '). The Layers tab in the panel has brightness, contrast and gamma.'); }
+  // Quick stretch: a small themed panel with Aladin's own cut / stretch controls for one chosen layer
+  const QS = document.createElement('div'); QS.id = 'xqs'; QS.hidden = true;
+  QS.innerHTML = '<div class="qsh"><b>Quick stretch</b><button class="qsx" title="Close">✕</button></div>'
+    + '<label>Layer <select class="qslay"></select></label>'
+    + '<label>Stretch <select class="qsstr"><option>linear</option><option>sqrt</option><option>log</option><option>asinh</option><option>pow2</option></select></label>'
+    + '<div class="qsrow"><span>Min cut</span><input class="qsmin" type="number" step="any"></div><input class="qsrmin" type="range">'
+    + '<div class="qsrow"><span>Max cut</span><input class="qsmax" type="number" step="any"></div><input class="qsrmax" type="range">'
+    + '<label class="inl"><input class="qsrev" type="checkbox"> Reverse colours</label>'
+    + '<div class="qsrow"><button class="qsreset">Reset</button></div>'
+    + '<div class="dim qsnote"></div>';
+  $('stage').appendChild(QS);
+  const q = (c) => QS.querySelector('.' + c);
+  const qsDefaults = new WeakMap();      // layer -> its cuts and stretch the first time we saw it
+  const qsEntry = () => stack.find((e) => e.id === q('qslay').value) || null;
+  const qsName = (e, i) => (i + 1) + '. ' + ((SURVEYS[e.idx] && SURVEYS[e.idx].n) || e.id);
+  function qsFill(keep) {
+    const sel = q('qslay'); sel.textContent = '';
+    stack.forEach((e, i) => sel.add(new Option(qsName(e, i), e.id)));
+    if (keep && stack.some((e) => e.id === keep)) sel.value = keep;
+    qsLoad();
+  }
+  function qsLoad() {
+    const e = qsEntry(); const dis = !e || !e.layer;
+    for (const c of ['qsstr', 'qsmin', 'qsmax', 'qsrmin', 'qsrmax', 'qsrev', 'qsreset']) q(c).disabled = dis;
+    if (dis) { q('qsnote').textContent = 'No layer yet.'; return; }
+    const L = e.layer;
+    if (!qsDefaults.has(L)) { let c = [0, 255]; try { c = L.getCuts(); } catch (x) { /* keep */ } qsDefaults.set(L, { min: c[0], max: c[1], stretch: String(L.stretch || 'linear').toLowerCase(), fmt: L.imgFormat }); }
+    let c = [0, 255]; try { c = L.getCuts(); } catch (x) { /* keep */ }
+    const fmt = String(L.imgFormat || '').toLowerCase(), fits = fmt === 'fits' || c[0] === undefined;
+    q('qsstr').value = String(L.stretch || 'linear').toLowerCase();
+    q('qsmin').value = c[0] === undefined ? '' : String(Math.round(c[0] * 1000) / 1000);
+    q('qsmax').value = c[1] === undefined ? '' : String(Math.round(c[1] * 1000) / 1000);
+    for (const r of ['qsrmin', 'qsrmax']) { q(r).hidden = fits; q(r).min = 0; q(r).max = 255; q(r).step = 1; }
+    q('qsrmin').value = c[0]; q('qsrmax').value = c[1];
+    q('qsrev').checked = !!e.iv;
+    q('qsnote').textContent = fits ? 'FITS tiles: type cut values in the data\'s own units.' : 'This layer is ' + (fmt || 'image') + ' tiles, so cuts run from 0 (black) to 255 (white).';
+  }
+  function qsApply(what) {
+    const e = qsEntry(); if (!e || !e.layer) return;
+    const L = e.layer;
+    try {
+      if (what === 'str') L.setOptions({ stretch: q('qsstr').value });
+      else if (what === 'cut') {
+        let lo = parseFloat(q('qsmin').value), hi = parseFloat(q('qsmax').value);
+        if (isFinite(lo) && isFinite(hi)) { if (lo >= hi) hi = lo + 1e-6; L.setCuts(lo, hi); q('qsrmin').value = lo; q('qsrmax').value = hi; }
+      } else if (what === 'rev') { e.iv = q('qsrev').checked; applyLayer(e); }
+    } catch (x) { msg('Could not change the stretch: ' + (x && x.message || x)); }
+  }
+  q('qsstr').onchange = () => qsApply('str');
+  q('qsmin').oninput = q('qsmax').oninput = () => qsApply('cut');
+  q('qsrmin').oninput = () => { q('qsmin').value = q('qsrmin').value; qsApply('cut'); };
+  q('qsrmax').oninput = () => { q('qsmax').value = q('qsrmax').value; qsApply('cut'); };
+  q('qsrev').onchange = () => qsApply('rev');
+  q('qslay').onchange = qsLoad;
+  q('qsreset').onclick = () => {
+    const e = qsEntry(); if (!e || !e.layer) return;
+    const d = qsDefaults.get(e.layer); if (!d) return;
+    try { e.layer.setOptions({ stretch: d.stretch }); if (d.min !== undefined) e.layer.setCuts(d.min, d.max); e.iv = false; applyLayer(e); } catch (x) { msg('Reset failed: ' + (x && x.message || x)); }
+    qsLoad();
   };
+  q('qsx').onclick = () => { QS.hidden = true; };
+  $('xlayers').onclick = () => {
+    if (!QS.hidden) { QS.hidden = true; return; }
+    qsFill(q('qslay').value); QS.hidden = false;
+  };
+  setInterval(() => { if (!QS.hidden && q('qslay').options.length !== stack.length) qsFill(q('qslay').value); }, 700);
   // frame
   $('xframe').onchange = () => {
     const v = $('xframe').value;
